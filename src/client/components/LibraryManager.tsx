@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Library,
@@ -16,8 +16,10 @@ import {
   Pencil,
   Trash2,
   X,
+  RefreshCw,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { rankBooksBySearch } from '../../shared/utils/myanmarSearch';
 import {
   BookCover,
   BottomSheet,
@@ -72,6 +74,8 @@ type LoanItem = {
   isOverdue: boolean;
   notes: string | null;
 };
+
+const BOOKS_PAGE_SIZE = 40;
 
 export default function LibraryManager({
   onNotify,
@@ -236,20 +240,19 @@ function LibraryDetail({
   onBack: () => void;
   onNotify: (message: string, type?: 'success' | 'error') => void;
 }) {
+  const queryClient = useQueryClient();
   const isStaff = library.role === 'owner' || library.role === 'librarian';
   const [tab, setTab] = useState<'books' | 'members' | 'loans'>('books');
   const [lendPreselectBookId, setLendPreselectBookId] = useState<string | null>(
     null
   );
 
-  const { data: dash } = useQuery({
+  // Lightweight server stats (members, active loans, overdue — no duplicate books scan)
+  const { data: dash, isFetching: dashFetching } = useQuery({
     queryKey: ['lib-dashboard', library.id],
     queryFn: () =>
       apiFetch<{
         stats: {
-          totalBooks: number;
-          availableCopies: number;
-          totalCopies: number;
           totalMembers: number;
           activeLoans: number;
           overdueLoans: number;
@@ -257,14 +260,39 @@ function LibraryDetail({
       }>(`/api/libraries/${library.id}/dashboard`),
   });
 
+  // Shares the EXACT same cache entry as LibraryBooksTab & LibraryLoansTab (0 extra D1 reads!)
+  const { data: booksCache, isFetching: booksFetching } = useQuery({
+    queryKey: ['lib-books', library.id],
+    queryFn: () =>
+      apiFetch<{ books: LibraryBook[] }>(`/api/libraries/${library.id}/books`),
+  });
+
+  const copyStats = useMemo(() => {
+    const list = booksCache?.books ?? [];
+    return {
+      totalCopies: list.reduce((sum, b) => sum + b.totalCopies, 0),
+      availableCopies: list.reduce((sum, b) => sum + b.availableCopies, 0),
+    };
+  }, [booksCache]);
+
   function openLendForBook(bookId: string) {
     setLendPreselectBookId(bookId);
     setTab('loans');
   }
 
+  function handleRefresh() {
+    queryClient.invalidateQueries({ queryKey: ['lib-books', library.id] });
+    queryClient.invalidateQueries({ queryKey: ['lib-dashboard', library.id] });
+    queryClient.invalidateQueries({ queryKey: ['lib-members', library.id] });
+    queryClient.invalidateQueries({ queryKey: ['lib-loans', library.id] });
+    onNotify('Library refreshed!');
+  }
+
+  const isRefreshing = dashFetching || booksFetching;
+
   return (
     <div className="space-y-4">
-      <div className="glass-card rounded-3xl p-3.5 flex items-center gap-3">
+      <div className="glass-card rounded-3xl p-3.5 flex items-center gap-2.5">
         <button
           type="button"
           onClick={onBack}
@@ -281,39 +309,51 @@ function LibraryDetail({
             Role: {library.role}
           </p>
         </div>
+        <button
+          type="button"
+          onClick={handleRefresh}
+          aria-label="Refresh library"
+          title="Refresh library"
+          className="btn-glass btn-press min-h-11 min-w-11 rounded-2xl flex items-center justify-center shrink-0"
+        >
+          <RefreshCw
+            className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`}
+          />
+        </button>
       </div>
 
-      {dash && (
-        <div className="grid grid-cols-3 gap-2.5 text-center">
-          <div className="glass-card rounded-2xl p-3">
-            <p className="text-xs font-semibold text-[#5B3840]">Available</p>
-            <p className="text-lg font-bold text-[#240D12] mt-0.5">
-              {dash.stats.availableCopies}/{dash.stats.totalCopies}
-            </p>
-          </div>
-          <div className="glass-card rounded-2xl p-3">
-            <p className="text-xs font-semibold text-[#5B3840]">Members</p>
-            <p className="text-lg font-bold text-[#240D12] mt-0.5">
-              {dash.stats.totalMembers}
-            </p>
-          </div>
-          <div
-            className={`glass-card rounded-2xl p-3 ${
-              dash.stats.overdueLoans > 0 ? '!border-red-400 !bg-red-50/90' : ''
-            }`}
-          >
-            <p className="text-xs font-semibold text-[#5B3840]">On Loan</p>
-            <p className="text-lg font-bold text-[#240D12] mt-0.5">
-              {dash.stats.activeLoans}
-              {dash.stats.overdueLoans > 0 && (
-                <span className="text-red-700 text-xs block">
-                  ({dash.stats.overdueLoans} Overdue)
-                </span>
-              )}
-            </p>
-          </div>
+      {/* Dashboard Stats */}
+      <div className="grid grid-cols-3 gap-2.5 text-center">
+        <div className="glass-card rounded-2xl p-3">
+          <p className="text-xs font-semibold text-[#5B3840]">Available</p>
+          <p className="text-lg font-bold text-[#240D12] mt-0.5">
+            {copyStats.availableCopies}/{copyStats.totalCopies}
+          </p>
         </div>
-      )}
+        <div className="glass-card rounded-2xl p-3">
+          <p className="text-xs font-semibold text-[#5B3840]">Members</p>
+          <p className="text-lg font-bold text-[#240D12] mt-0.5">
+            {dash?.stats.totalMembers ?? '—'}
+          </p>
+        </div>
+        <div
+          className={`glass-card rounded-2xl p-3 ${
+            (dash?.stats.overdueLoans ?? 0) > 0
+              ? '!border-red-400 !bg-red-50/90'
+              : ''
+          }`}
+        >
+          <p className="text-xs font-semibold text-[#5B3840]">On Loan</p>
+          <p className="text-lg font-bold text-[#240D12] mt-0.5">
+            {dash?.stats.activeLoans ?? '—'}
+            {(dash?.stats.overdueLoans ?? 0) > 0 && (
+              <span className="text-red-700 text-xs block">
+                ({dash?.stats.overdueLoans} Overdue)
+              </span>
+            )}
+          </p>
+        </div>
+      </div>
 
       <div
         className={`glass-card rounded-2xl p-1.5 grid gap-1 ${
@@ -392,6 +432,7 @@ function LibraryBooksTab({
   const queryClient = useQueryClient();
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(BOOKS_PAGE_SIZE);
   const [showAddSheet, setShowAddSheet] = useState(false);
   const [editingBook, setEditingBook] = useState<LibraryBook | null>(null);
 
@@ -406,23 +447,38 @@ function LibraryBooksTab({
   const [totalPages, setTotalPages] = useState('');
   const [totalCopies, setTotalCopies] = useState('1');
 
-  // Debounce search so typing Myanmar syllables feels smooth & avoids flooding worker
+  // Short local debounce for buttery typing (hits 0 D1 reads!)
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedSearch(searchInput.trim());
-    }, 280);
+    }, 120);
     return () => clearTimeout(timer);
   }, [searchInput]);
 
-  const { data, isFetching } = useQuery({
-    queryKey: ['lib-books', libId, debouncedSearch],
+  useEffect(() => {
+    setVisibleLimit(BOOKS_PAGE_SIZE);
+  }, [debouncedSearch, libId]);
+
+  // Single cached catalog query — NO search string inside queryKey (saves 90%+ D1 reads)
+  const { data, isLoading, isFetching } = useQuery({
+    queryKey: ['lib-books', libId],
     queryFn: () =>
-      apiFetch<{ books: LibraryBook[] }>(
-        `/api/libraries/${libId}/books${
-          debouncedSearch ? `?q=${encodeURIComponent(debouncedSearch)}` : ''
-        }`
-      ),
+      apiFetch<{ books: LibraryBook[] }>(`/api/libraries/${libId}/books`),
   });
+
+  // Instant Myanmar Unicode + Visual ေ + Multi-token ranking in browser
+  const visibleBooks = useMemo(
+    () => rankBooksBySearch(data?.books ?? [], debouncedSearch),
+    [data, debouncedSearch]
+  );
+
+  // Slice rendered glass cards for smooth 60fps scrolling on mobile WebView
+  const displayedBooks = useMemo(
+    () => visibleBooks.slice(0, visibleLimit),
+    [visibleBooks, visibleLimit]
+  );
+
+  const remainingCount = Math.max(0, visibleBooks.length - visibleLimit);
 
   const addBook = useMutation({
     mutationFn: () =>
@@ -451,8 +507,8 @@ function LibraryBooksTab({
       setTotalPages('');
       setTotalCopies('1');
       setShowAddSheet(false);
+      // Only invalidate lib-books (dashboard copy counts derive from lib-books cache!)
       queryClient.invalidateQueries({ queryKey: ['lib-books', libId] });
-      queryClient.invalidateQueries({ queryKey: ['lib-dashboard', libId] });
       onNotify('Book added to library!');
     },
     onError: (err) =>
@@ -521,13 +577,17 @@ function LibraryBooksTab({
       <div className="flex items-center justify-between px-1 text-xs font-semibold text-[#5B3840]">
         <span>
           {debouncedSearch
-            ? `Found ${data?.books.length ?? 0} result(s) for "${debouncedSearch}"`
-            : `${data?.books.length ?? 0} book(s) in catalog`}
+            ? `Found ${visibleBooks.length} result(s) for "${debouncedSearch}"`
+            : `${visibleBooks.length} book(s) in catalog`}
         </span>
-        {isFetching && <span className="text-[#6E1E2B]">Searching...</span>}
+        {isFetching && data && <span className="text-[#6E1E2B]">Syncing...</span>}
       </div>
 
-      {!data?.books.length ? (
+      {isLoading ? (
+        <div className="glass-card rounded-3xl p-8 text-center text-sm text-[#5B3840] font-medium">
+          Loading catalog...
+        </div>
+      ) : !visibleBooks.length ? (
         <div className="glass-card rounded-3xl p-8 text-center text-sm text-[#5B3840] space-y-2">
           <p className="font-bold text-[#240D12]">No matching books found</p>
           <p>
@@ -537,7 +597,7 @@ function LibraryBooksTab({
         </div>
       ) : (
         <div className="space-y-3">
-          {data.books.map((b) => (
+          {displayedBooks.map((b) => (
             <div
               key={b.id}
               className="glass-card animate-card-enter rounded-3xl p-4 space-y-3"
@@ -607,6 +667,16 @@ function LibraryBooksTab({
               </div>
             </div>
           ))}
+
+          {remainingCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setVisibleLimit((prev) => prev + BOOKS_PAGE_SIZE)}
+              className="btn-glass btn-press w-full min-h-12 rounded-2xl text-sm font-bold"
+            >
+              Show More Books ({remainingCount} remaining)
+            </button>
+          )}
         </div>
       )}
 
@@ -750,7 +820,9 @@ function EditBookSheet({
   const [author, setAuthor] = useState(book.author);
   const [isTranslation, setIsTranslation] = useState(book.isTranslation);
   const [originalTitle, setOriginalTitle] = useState(book.originalTitle ?? '');
-  const [originalAuthor, setOriginalAuthor] = useState(book.originalAuthor ?? '');
+  const [originalAuthor, setOriginalAuthor] = useState(
+    book.originalAuthor ?? ''
+  );
   const [category, setCategory] = useState(book.category ?? '');
   const [isbn, setIsbn] = useState(book.isbn ?? '');
   const [totalPages, setTotalPages] = useState(String(book.totalPages || 0));
@@ -776,8 +848,8 @@ function EditBookSheet({
         }),
       }),
     onSuccess: () => {
+      // No dashboard refetch needed (copy counts derive from lib-books cache)
       queryClient.invalidateQueries({ queryKey: ['lib-books', libId] });
-      queryClient.invalidateQueries({ queryKey: ['lib-dashboard', libId] });
       queryClient.invalidateQueries({ queryKey: ['reading'] });
       queryClient.invalidateQueries({ queryKey: ['lib-loans', libId] });
       onClose();
@@ -797,7 +869,6 @@ function EditBookSheet({
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['lib-books', libId] });
-      queryClient.invalidateQueries({ queryKey: ['lib-dashboard', libId] });
       queryClient.invalidateQueries({ queryKey: ['reading'] });
       onClose();
       onNotify('Book deleted from library.');
@@ -1204,8 +1275,9 @@ function LibraryLoansTab({
       ),
   });
 
+  // Matches shared ['lib-books', libId] cache key (0 extra D1 reads!)
   const { data: booksData } = useQuery({
-    queryKey: ['lib-books', libId, ''],
+    queryKey: ['lib-books', libId],
     queryFn: () =>
       apiFetch<{ books: LibraryBook[] }>(`/api/libraries/${libId}/books`),
     enabled: isStaff && showSheet,

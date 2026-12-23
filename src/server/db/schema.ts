@@ -18,16 +18,20 @@ export const users = sqliteTable('users', {
 });
 
 // 2. Libraries (ကိုယ်ပိုင်စာအုပ်စင် နှင့် ငှားရမ်းနိုင်သော စာကြည့်တိုက်များ)
-export const libraries = sqliteTable('libraries', {
-  id: text('id').primaryKey(),
-  ownerId: text('owner_id')
-    .notNull()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  name: text('name').notNull(),
-  description: text('description'),
-  isPersonal: integer('is_personal').notNull().default(0), // 1 = Personal, 0 = Shared Library
-  createdAt: integer('created_at').notNull(),
-});
+export const libraries = sqliteTable(
+  'libraries',
+  {
+    id: text('id').primaryKey(),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    description: text('description'),
+    isPersonal: integer('is_personal').notNull().default(0),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [index('idx_libraries_owner_personal').on(t.ownerId, t.isPersonal)]
+);
 
 // 3. Library Members (Owner မှ Register လုပ်ပေးထားသော Member များ)
 export const libraryMembers = sqliteTable(
@@ -49,7 +53,8 @@ export const libraryMembers = sqliteTable(
     createdAt: integer('created_at').notNull(),
   },
   (t) => [
-    index('idx_members_library').on(t.libraryId),
+    index('idx_members_lib_user').on(t.libraryId, t.userId),
+    index('idx_members_user_status').on(t.userId, t.status),
     uniqueIndex('uniq_library_member_code').on(t.libraryId, t.memberCode),
   ]
 );
@@ -75,7 +80,7 @@ export const books = sqliteTable(
     availableCopies: integer('available_copies').notNull().default(1),
     createdAt: integer('created_at').notNull(),
   },
-  (t) => [index('idx_books_library').on(t.libraryId)]
+  (t) => [index('idx_books_library_created').on(t.libraryId, t.createdAt)]
 );
 
 // 5. Reading Records (ဖတ်နေဆဲ / ဖတ်ပြီးသား စာအုပ်မှတ်တမ်း)
@@ -105,16 +110,25 @@ export const readingRecords = sqliteTable(
 );
 
 // 6. Reading Notes (စာမျက်နှာအလိုက် Bookmark နှင့် မှတ်စုများ)
-export const readingNotes = sqliteTable('reading_notes', {
-  id: text('id').primaryKey(),
-  readingRecordId: text('reading_record_id')
-    .notNull()
-    .references(() => readingRecords.id, { onDelete: 'cascade' }),
-  pageNumber: integer('page_number'),
-  chapter: text('chapter'),
-  note: text('note').notNull(),
-  createdAt: integer('created_at').notNull(),
-});
+export const readingNotes = sqliteTable(
+  'reading_notes',
+  {
+    id: text('id').primaryKey(),
+    readingRecordId: text('reading_record_id')
+      .notNull()
+      .references(() => readingRecords.id, { onDelete: 'cascade' }),
+    pageNumber: integer('page_number'),
+    chapter: text('chapter'),
+    note: text('note').notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    index('idx_reading_notes_record_created').on(
+      t.readingRecordId,
+      t.createdAt
+    ),
+  ]
+);
 
 // 7. Loans (စာအုပ်ငှားရမ်းမှု မှတ်တမ်း)
 export const loans = sqliteTable(
@@ -142,5 +156,6 @@ export const loans = sqliteTable(
   (t) => [
     index('idx_loans_library_status').on(t.libraryId, t.status),
     index('idx_loans_member').on(t.memberId),
+    index('idx_loans_book').on(t.bookId),
   ]
 );

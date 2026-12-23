@@ -94,7 +94,7 @@ libraryRoutes.post(
   }
 );
 
-// GET /api/libraries/:libId/dashboard — Summary stats
+// GET /api/libraries/:libId/dashboard — Lightweight counts (no duplicate books scan!)
 libraryRoutes.get('/:libId/dashboard', async (c) => {
   const authUser = c.get('user');
   const libId = c.req.param('libId');
@@ -102,20 +102,14 @@ libraryRoutes.get('/:libId/dashboard', async (c) => {
 
   const membership = await getActiveMembership(db, libId, authUser.sub);
   if (!membership) {
-    return c.json({ error: 'ဒီ Library ကို ဝင်ရောက်ခွင့် မရှိပါ' }, 403);
+    return c.json({ error: 'You do not have access to this library' }, 403);
   }
 
-  const [libBooks, libMembers, activeLoans] = await Promise.all([
+  const now = Date.now();
+
+  const [memberRow, loanRow] = await Promise.all([
     db
-      .select({
-        totalCopies: books.totalCopies,
-        availableCopies: books.availableCopies,
-      })
-      .from(books)
-      .where(eq(books.libraryId, libId))
-      .all(),
-    db
-      .select({ id: libraryMembers.id })
+      .select({ count: sql<number>`count(*)` })
       .from(libraryMembers)
       .where(
         and(
@@ -123,28 +117,23 @@ libraryRoutes.get('/:libId/dashboard', async (c) => {
           eq(libraryMembers.status, 'active')
         )
       )
-      .all(),
+      .get(),
     db
-      .select({ dueDate: loans.dueDate })
+      .select({
+        activeLoans: sql<number>`count(*)`,
+        overdueLoans: sql<number>`coalesce(sum(case when ${loans.dueDate} < ${now} then 1 else 0 end), 0)`,
+      })
       .from(loans)
       .where(and(eq(loans.libraryId, libId), eq(loans.status, 'borrowed')))
-      .all(),
+      .get(),
   ]);
-
-  const now = Date.now();
-  const totalCopies = libBooks.reduce((sum, b) => sum + b.totalCopies, 0);
-  const availableCopies = libBooks.reduce((sum, b) => sum + b.availableCopies, 0);
-  const overdueLoans = activeLoans.filter((l) => l.dueDate < now).length;
 
   return c.json({
     role: membership.role,
     stats: {
-      totalBooks: libBooks.length,
-      totalCopies,
-      availableCopies,
-      totalMembers: libMembers.length,
-      activeLoans: activeLoans.length,
-      overdueLoans,
+      totalMembers: Number(memberRow?.count ?? 0),
+      activeLoans: Number(loanRow?.activeLoans ?? 0),
+      overdueLoans: Number(loanRow?.overdueLoans ?? 0),
     },
   });
 });

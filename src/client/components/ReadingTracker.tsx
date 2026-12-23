@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
@@ -108,13 +108,18 @@ export default function ReadingTracker({
     localStorage.setItem(LAYOUT_KEY, next);
   }
 
+  // Single fetch for all reading records — tab switching uses 0 extra D1 reads
   const { data, isLoading } = useQuery({
-    queryKey: ['reading', activeTab],
-    queryFn: () => {
-      const qs = activeTab === 'all' ? '' : `?status=${activeTab}`;
-      return apiFetch<ReadingListResponse>(`/api/reading${qs}`);
-    },
+    queryKey: ['reading'],
+    queryFn: () => apiFetch<ReadingListResponse>('/api/reading'),
   });
+
+  const visibleRecords = useMemo(() => {
+    const records = data?.records ?? [];
+    return activeTab === 'all'
+      ? records
+      : records.filter((r) => r.status === activeTab);
+  }, [data, activeTab]);
 
   const addMutation = useMutation({
     mutationFn: () =>
@@ -141,15 +146,26 @@ export default function ReadingTracker({
       setOriginalAuthor('');
       setShowAddSheet(false);
       queryClient.invalidateQueries({ queryKey: ['reading'] });
+      // Marks inactive library book cache stale without triggering an immediate D1 read
+      queryClient.invalidateQueries({ queryKey: ['lib-books'] });
       onNotify('Book added to your shelf!');
     },
     onError: (err) => {
-      onNotify(err instanceof Error ? err.message : 'Could not add book', 'error');
+      onNotify(
+        err instanceof Error ? err.message : 'Could not add book',
+        'error'
+      );
     },
   });
 
   const quickUpdateMutation = useMutation({
-    mutationFn: ({ id, payload }: { id: string; payload: Record<string, unknown> }) =>
+    mutationFn: ({
+      id,
+      payload,
+    }: {
+      id: string;
+      payload: Record<string, unknown>;
+    }) =>
       apiFetch(`/api/reading/${id}`, {
         method: 'PATCH',
         body: JSON.stringify(payload),
@@ -169,6 +185,7 @@ export default function ReadingTracker({
     },
   });
 
+  // Search full records so changing status inside BookDetailSheet keeps the sheet open
   const selectedRecord =
     data?.records.find((r) => r.id === selectedRecordId) ?? null;
 
@@ -181,7 +198,8 @@ export default function ReadingTracker({
             Personal Shelf
           </p>
           <p className="text-lg font-bold text-[#240D12] mt-0.5 truncate">
-            {data?.stats.reading ?? 0} Reading · {data?.stats.finished ?? 0} Finished
+            {data?.stats.reading ?? 0} Reading · {data?.stats.finished ?? 0}{' '}
+            Finished
           </p>
         </div>
         <button
@@ -206,13 +224,15 @@ export default function ReadingTracker({
                 type="button"
                 onClick={() => setActiveTab(tab.key)}
                 className={`btn-press min-h-11 rounded-xl text-xs font-bold px-1 flex flex-col items-center justify-center leading-tight ${
-                  active
-                    ? 'btn-maroon'
-                    : 'text-[#5B3840] hover:bg-white/60'
+                  active ? 'btn-maroon' : 'text-[#5B3840] hover:bg-white/60'
                 }`}
               >
                 <span>{tab.label}</span>
-                <span className={`text-[11px] ${active ? 'text-white/85' : 'text-[#6E1E2B]/70'}`}>
+                <span
+                  className={`text-[11px] ${
+                    active ? 'text-white/85' : 'text-[#6E1E2B]/70'
+                  }`}
+                >
                   {count}
                 </span>
               </button>
@@ -223,7 +243,7 @@ export default function ReadingTracker({
         {/* Compact Rounded Pill Layout Switcher */}
         <div className="flex items-center justify-between px-1">
           <span className="text-xs font-bold uppercase tracking-wider text-[#5B3840]">
-            Books ({data?.records.length ?? 0})
+            Books ({visibleRecords.length})
           </span>
           <div className="glass-card rounded-full p-0.5 inline-flex items-center gap-0.5">
             <button
@@ -261,7 +281,7 @@ export default function ReadingTracker({
         <div className="glass-card rounded-3xl p-8 text-center text-[#5B3840] font-medium">
           Loading your books...
         </div>
-      ) : !data?.records.length ? (
+      ) : !visibleRecords.length ? (
         <div className="glass-card rounded-3xl p-8 text-center space-y-3">
           <div className="w-14 h-14 mx-auto rounded-2xl bg-[#6E1E2B]/10 text-[#6E1E2B] flex items-center justify-center">
             <BookOpen className="w-7 h-7" />
@@ -284,7 +304,7 @@ export default function ReadingTracker({
       ) : layout === 'list' ? (
         /* LAYOUT 1: SPACIOUS DETAILED LIST VIEW */
         <div className="space-y-3.5">
-          {data.records.map((rec) => (
+          {visibleRecords.map((rec) => (
             <div
               key={rec.id}
               className={`glass-card animate-card-enter rounded-3xl p-4 space-y-3.5 ${
@@ -295,7 +315,11 @@ export default function ReadingTracker({
                 onClick={() => setSelectedRecordId(rec.id)}
                 className="flex gap-3.5 items-start cursor-pointer"
               >
-                <BookCover title={rec.book.title} author={rec.book.author} size="sm" />
+                <BookCover
+                  title={rec.book.title}
+                  author={rec.book.author}
+                  size="sm"
+                />
                 <div className="flex-1 min-w-0">
                   <div className="flex items-start justify-between gap-2">
                     <h3 className="text-base font-bold text-[#240D12] leading-snug line-clamp-2">
@@ -402,7 +426,7 @@ export default function ReadingTracker({
       ) : (
         /* LAYOUT 2: 2-COLUMN VISUAL BOOKSHELF GRID VIEW */
         <div className="grid grid-cols-2 gap-3.5">
-          {data.records.map((rec) => (
+          {visibleRecords.map((rec) => (
             <button
               key={rec.id}
               type="button"
@@ -591,6 +615,10 @@ function BookDetailSheet({
     setNotePage(String(record.currentPage));
   }, [record.currentPage]);
 
+  useEffect(() => {
+    setReviewInput(record.review ?? '');
+  }, [record.id, record.review]);
+
   const { data: notesData } = useQuery({
     queryKey: ['reading-notes', record.id],
     queryFn: () =>
@@ -613,7 +641,8 @@ function BookDetailSheet({
   });
 
   const deleteMutation = useMutation({
-    mutationFn: () => apiFetch(`/api/reading/${record.id}`, { method: 'DELETE' }),
+    mutationFn: () =>
+      apiFetch(`/api/reading/${record.id}`, { method: 'DELETE' }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['reading'] });
       onClose();
@@ -639,7 +668,9 @@ function BookDetailSheet({
 
   const deleteNoteMutation = useMutation({
     mutationFn: (noteId: string) =>
-      apiFetch(`/api/reading/${record.id}/notes/${noteId}`, { method: 'DELETE' }),
+      apiFetch(`/api/reading/${record.id}/notes/${noteId}`, {
+        method: 'DELETE',
+      }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['reading-notes', record.id] });
     },
