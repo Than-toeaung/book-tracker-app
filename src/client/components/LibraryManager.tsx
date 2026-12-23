@@ -833,23 +833,35 @@ function EditBookSheet({
 
   const updateBookMutation = useMutation({
     mutationFn: () =>
-      apiFetch(`/api/libraries/${libId}/books/${book.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          title,
-          author,
-          isTranslation,
-          originalTitle: isTranslation ? originalTitle : null,
-          originalAuthor: isTranslation ? originalAuthor : null,
-          category: category || null,
-          isbn: isbn || null,
-          totalPages: Number(totalPages) || 0,
-          totalCopies: Number(totalCopies) || 1,
-        }),
-      }),
-    onSuccess: () => {
-      // No dashboard refetch needed (copy counts derive from lib-books cache)
-      queryClient.invalidateQueries({ queryKey: ['lib-books', libId] });
+      apiFetch<{ book: LibraryBook }>(
+        `/api/libraries/${libId}/books/${book.id}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            title,
+            author,
+            isTranslation,
+            originalTitle: isTranslation ? originalTitle : null,
+            originalAuthor: isTranslation ? originalAuthor : null,
+            category: category || null,
+            isbn: isbn || null,
+            totalPages: Number(totalPages) || 0,
+            totalCopies: Number(totalCopies) || 1,
+          }),
+        }
+      ),
+    onSuccess: (res) => {
+      queryClient.setQueryData<{ books: LibraryBook[] }>(
+        ['lib-books', libId],
+        (old) =>
+          old
+            ? {
+                books: old.books.map((b) =>
+                  b.id === res.book.id ? res.book : b
+                ),
+              }
+            : old
+      );
       queryClient.invalidateQueries({ queryKey: ['reading'] });
       queryClient.invalidateQueries({ queryKey: ['lib-loans', libId] });
       onClose();
@@ -864,11 +876,20 @@ function EditBookSheet({
 
   const deleteBookMutation = useMutation({
     mutationFn: () =>
-      apiFetch(`/api/libraries/${libId}/books/${book.id}`, {
-        method: 'DELETE',
-      }),
+      apiFetch<{ deleted: boolean }>(
+        `/api/libraries/${libId}/books/${book.id}`,
+        {
+          method: 'DELETE',
+        }
+      ),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['lib-books', libId] });
+      queryClient.setQueryData<{ books: LibraryBook[] }>(
+        ['lib-books', libId],
+        (old) =>
+          old
+            ? { books: old.books.filter((b) => b.id !== book.id) }
+            : old
+      );
       queryClient.invalidateQueries({ queryKey: ['reading'] });
       onClose();
       onNotify('Book deleted from library.');
