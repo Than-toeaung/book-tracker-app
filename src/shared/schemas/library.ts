@@ -65,3 +65,15 @@ export const checkoutLoanSchema = z.object({
   dueDays: z.number().int().min(1).max(365).default(14),
   notes: z.string().trim().max(500).optional().or(z.literal('')),
 });
+
+export const updateLibraryBookSchema = z.object({
+  title: z.string().trim().min(1, 'Book title is required').max(200).optional(),
+  author: z.string().trim().min(1, 'Author / Translator is required').max(120).optional(),
+  isTranslation: z.boolean().optional(),
+  originalTitle: z.string().trim().max(200).nullable().optional(),
+  originalAuthor: z.string().trim().max(120).nullable().optional(),
+  isbn: z.string().trim().max(30).nullable().optional(),
+  category: z.string().trim().max(60).nullable().optional(),
+  totalPages: z.number().int().min(0).max(50000).optional(),
+  totalCopies: z.number().int().min(1, 'At least 1 copy is required').max(1000).optional(),
+});

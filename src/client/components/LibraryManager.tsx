@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Library,
@@ -13,6 +13,9 @@ import {
   RotateCcw,
   Search,
   AlertCircle,
+  Pencil,
+  Trash2,
+  X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import {
@@ -37,6 +40,7 @@ type LibraryBook = {
   isTranslation: boolean;
   originalTitle: string | null;
   originalAuthor: string | null;
+  isbn: string | null;
   category: string | null;
   totalPages: number;
   totalCopies: number;
@@ -99,7 +103,10 @@ export default function LibraryManager({
       onNotify('New library created!');
     },
     onError: (err) =>
-      onNotify(err instanceof Error ? err.message : 'Could not create library', 'error'),
+      onNotify(
+        err instanceof Error ? err.message : 'Could not create library',
+        'error'
+      ),
   });
 
   const selectedLib = data?.libraries.find((l) => l.id === selectedLibId);
@@ -171,7 +178,6 @@ export default function LibraryManager({
         </div>
       )}
 
-      {/* CREATE LIBRARY SHEET */}
       <BottomSheet
         open={showCreateSheet}
         onClose={() => setShowCreateSheet(false)}
@@ -232,7 +238,9 @@ function LibraryDetail({
 }) {
   const isStaff = library.role === 'owner' || library.role === 'librarian';
   const [tab, setTab] = useState<'books' | 'members' | 'loans'>('books');
-  const [lendPreselectBookId, setLendPreselectBookId] = useState<string | null>(null);
+  const [lendPreselectBookId, setLendPreselectBookId] = useState<string | null>(
+    null
+  );
 
   const { data: dash } = useQuery({
     queryKey: ['lib-dashboard', library.id],
@@ -256,7 +264,6 @@ function LibraryDetail({
 
   return (
     <div className="space-y-4">
-      {/* Back Header */}
       <div className="glass-card rounded-3xl p-3.5 flex items-center gap-3">
         <button
           type="button"
@@ -276,7 +283,6 @@ function LibraryDetail({
         </div>
       </div>
 
-      {/* Dashboard Stats */}
       {dash && (
         <div className="grid grid-cols-3 gap-2.5 text-center">
           <div className="glass-card rounded-2xl p-3">
@@ -309,7 +315,6 @@ function LibraryDetail({
         </div>
       )}
 
-      {/* Sub Navigation Tabs */}
       <div
         className={`glass-card rounded-2xl p-1.5 grid gap-1 ${
           isStaff ? 'grid-cols-3' : 'grid-cols-2'
@@ -385,22 +390,37 @@ function LibraryBooksTab({
   onNotify: (message: string, type?: 'success' | 'error') => void;
 }) {
   const queryClient = useQueryClient();
-  const [search, setSearch] = useState('');
-  const [showSheet, setShowSheet] = useState(false);
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [showAddSheet, setShowAddSheet] = useState(false);
+  const [editingBook, setEditingBook] = useState<LibraryBook | null>(null);
+
+  // Add Book Form
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
   const [isTranslation, setIsTranslation] = useState(false);
   const [originalTitle, setOriginalTitle] = useState('');
   const [originalAuthor, setOriginalAuthor] = useState('');
   const [category, setCategory] = useState('');
+  const [isbn, setIsbn] = useState('');
   const [totalPages, setTotalPages] = useState('');
   const [totalCopies, setTotalCopies] = useState('1');
 
-  const { data } = useQuery({
-    queryKey: ['lib-books', libId, search],
+  // Debounce search so typing Myanmar syllables feels smooth & avoids flooding worker
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+    }, 280);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  const { data, isFetching } = useQuery({
+    queryKey: ['lib-books', libId, debouncedSearch],
     queryFn: () =>
       apiFetch<{ books: LibraryBook[] }>(
-        `/api/libraries/${libId}/books${search ? `?q=${encodeURIComponent(search)}` : ''}`
+        `/api/libraries/${libId}/books${
+          debouncedSearch ? `?q=${encodeURIComponent(debouncedSearch)}` : ''
+        }`
       ),
   });
 
@@ -415,6 +435,7 @@ function LibraryBooksTab({
           originalTitle: isTranslation ? originalTitle : '',
           originalAuthor: isTranslation ? originalAuthor : '',
           category,
+          isbn,
           totalPages: Number(totalPages) || 0,
           totalCopies: Number(totalCopies) || 1,
         }),
@@ -426,15 +447,19 @@ function LibraryBooksTab({
       setOriginalTitle('');
       setOriginalAuthor('');
       setCategory('');
+      setIsbn('');
       setTotalPages('');
       setTotalCopies('1');
-      setShowSheet(false);
+      setShowAddSheet(false);
       queryClient.invalidateQueries({ queryKey: ['lib-books', libId] });
       queryClient.invalidateQueries({ queryKey: ['lib-dashboard', libId] });
       onNotify('Book added to library!');
     },
     onError: (err) =>
-      onNotify(err instanceof Error ? err.message : 'Failed to add book', 'error'),
+      onNotify(
+        err instanceof Error ? err.message : 'Failed to add book',
+        'error'
+      ),
   });
 
   const trackBook = useMutation({
@@ -448,26 +473,42 @@ function LibraryBooksTab({
       onNotify('Added to your Personal Reading Shelf!');
     },
     onError: (err) =>
-      onNotify(err instanceof Error ? err.message : 'Already on your shelf', 'error'),
+      onNotify(
+        err instanceof Error ? err.message : 'Already on your shelf',
+        'error'
+      ),
   });
 
   return (
     <div className="space-y-3">
-      {/* Search + Add Row (Mobile safe flex) */}
+      {/* Search + Add Row */}
       <div className="flex items-center gap-2">
         <div className="relative flex-1 min-w-0">
           <Search className="w-4 h-4 text-[#6E1E2B]/60 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
-            className="glass-input w-full min-h-12 rounded-2xl pl-10 pr-3 text-sm"
-            placeholder="Search title, author, or original..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            className="glass-input w-full min-h-12 rounded-2xl pl-10 pr-10 text-sm"
+            placeholder="Search Myanmar, English, or original..."
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
           />
+          {searchInput && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchInput('');
+                setDebouncedSearch('');
+              }}
+              aria-label="Clear search"
+              className="btn-press absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#6E1E2B]/10 text-[#6E1E2B] flex items-center justify-center"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
         {isStaff && (
           <button
             type="button"
-            onClick={() => setShowSheet(true)}
+            onClick={() => setShowAddSheet(true)}
             className="btn-maroon btn-press min-h-12 px-4 rounded-2xl text-sm font-bold flex items-center gap-1.5 shrink-0 whitespace-nowrap"
           >
             <BookPlus className="w-4 h-4" />
@@ -476,9 +517,23 @@ function LibraryBooksTab({
         )}
       </div>
 
+      {/* Search Result Count */}
+      <div className="flex items-center justify-between px-1 text-xs font-semibold text-[#5B3840]">
+        <span>
+          {debouncedSearch
+            ? `Found ${data?.books.length ?? 0} result(s) for "${debouncedSearch}"`
+            : `${data?.books.length ?? 0} book(s) in catalog`}
+        </span>
+        {isFetching && <span className="text-[#6E1E2B]">Searching...</span>}
+      </div>
+
       {!data?.books.length ? (
-        <div className="glass-card rounded-3xl p-8 text-center text-sm text-[#5B3840]">
-          No books found in this library yet.
+        <div className="glass-card rounded-3xl p-8 text-center text-sm text-[#5B3840] space-y-2">
+          <p className="font-bold text-[#240D12]">No matching books found</p>
+          <p>
+            Try searching by title, author, translator, or original English
+            name.
+          </p>
         </div>
       ) : (
         <div className="space-y-3">
@@ -490,9 +545,22 @@ function LibraryBooksTab({
               <div className="flex gap-3.5 items-start">
                 <BookCover title={b.title} author={b.author} size="sm" />
                 <div className="flex-1 min-w-0">
-                  <h3 className="font-bold text-base text-[#240D12] leading-snug">
-                    {b.title}
-                  </h3>
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="font-bold text-base text-[#240D12] leading-snug">
+                      {b.title}
+                    </h3>
+                    {isStaff && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingBook(b)}
+                        aria-label={`Edit ${b.title}`}
+                        className="btn-glass btn-press min-h-9 px-2.5 rounded-xl text-xs font-bold inline-flex items-center gap-1 shrink-0"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Edit</span>
+                      </button>
+                    )}
+                  </div>
                   <p className="text-sm text-[#5B3840] font-medium">
                     {b.author}
                     {b.category ? ` · ${b.category}` : ''}
@@ -542,9 +610,10 @@ function LibraryBooksTab({
         </div>
       )}
 
+      {/* ADD LIBRARY BOOK SHEET */}
       <BottomSheet
-        open={showSheet}
-        onClose={() => setShowSheet(false)}
+        open={showAddSheet}
+        onClose={() => setShowAddSheet(false)}
         title="Add Library Book"
         subtitle="Add a book to this library's catalog"
       >
@@ -617,16 +686,29 @@ function LibraryBooksTab({
             </div>
           </div>
 
-          <div className="space-y-1.5">
-            <label className="block text-sm font-bold text-[#240D12]">
-              Category
-            </label>
-            <input
-              className="glass-input w-full min-h-12 rounded-2xl px-4 text-base"
-              placeholder="e.g. History, Literature"
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-            />
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label className="block text-sm font-bold text-[#240D12]">
+                Category
+              </label>
+              <input
+                className="glass-input w-full min-h-12 rounded-2xl px-4 text-base"
+                placeholder="e.g. Fiction"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="block text-sm font-bold text-[#240D12]">
+                ISBN
+              </label>
+              <input
+                className="glass-input w-full min-h-12 rounded-2xl px-4 text-base"
+                placeholder="Optional"
+                value={isbn}
+                onChange={(e) => setIsbn(e.target.value)}
+              />
+            </div>
           </div>
 
           <button
@@ -638,7 +720,247 @@ function LibraryBooksTab({
           </button>
         </form>
       </BottomSheet>
+
+      {/* EDIT / DELETE LIBRARY BOOK SHEET */}
+      {editingBook && (
+        <EditBookSheet
+          libId={libId}
+          book={editingBook}
+          onClose={() => setEditingBook(null)}
+          onNotify={onNotify}
+        />
+      )}
     </div>
+  );
+}
+
+function EditBookSheet({
+  libId,
+  book,
+  onClose,
+  onNotify,
+}: {
+  libId: string;
+  book: LibraryBook;
+  onClose: () => void;
+  onNotify: (message: string, type?: 'success' | 'error') => void;
+}) {
+  const queryClient = useQueryClient();
+  const [title, setTitle] = useState(book.title);
+  const [author, setAuthor] = useState(book.author);
+  const [isTranslation, setIsTranslation] = useState(book.isTranslation);
+  const [originalTitle, setOriginalTitle] = useState(book.originalTitle ?? '');
+  const [originalAuthor, setOriginalAuthor] = useState(book.originalAuthor ?? '');
+  const [category, setCategory] = useState(book.category ?? '');
+  const [isbn, setIsbn] = useState(book.isbn ?? '');
+  const [totalPages, setTotalPages] = useState(String(book.totalPages || 0));
+  const [totalCopies, setTotalCopies] = useState(String(book.totalCopies));
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+
+  const borrowedCount = Math.max(0, book.totalCopies - book.availableCopies);
+
+  const updateBookMutation = useMutation({
+    mutationFn: () =>
+      apiFetch(`/api/libraries/${libId}/books/${book.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          title,
+          author,
+          isTranslation,
+          originalTitle: isTranslation ? originalTitle : null,
+          originalAuthor: isTranslation ? originalAuthor : null,
+          category: category || null,
+          isbn: isbn || null,
+          totalPages: Number(totalPages) || 0,
+          totalCopies: Number(totalCopies) || 1,
+        }),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['lib-books', libId] });
+      queryClient.invalidateQueries({ queryKey: ['lib-dashboard', libId] });
+      queryClient.invalidateQueries({ queryKey: ['reading'] });
+      queryClient.invalidateQueries({ queryKey: ['lib-loans', libId] });
+      onClose();
+      onNotify('Book details updated!');
+    },
+    onError: (err) =>
+      onNotify(
+        err instanceof Error ? err.message : 'Failed to update book',
+        'error'
+      ),
+  });
+
+  const deleteBookMutation = useMutation({
+    mutationFn: () =>
+      apiFetch(`/api/libraries/${libId}/books/${book.id}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['lib-books', libId] });
+      queryClient.invalidateQueries({ queryKey: ['lib-dashboard', libId] });
+      queryClient.invalidateQueries({ queryKey: ['reading'] });
+      onClose();
+      onNotify('Book deleted from library.');
+    },
+    onError: (err) =>
+      onNotify(
+        err instanceof Error ? err.message : 'Could not delete book',
+        'error'
+      ),
+  });
+
+  return (
+    <BottomSheet
+      open
+      onClose={onClose}
+      title="Edit Book"
+      subtitle="Update details or remove this book from your library"
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          updateBookMutation.mutate();
+        }}
+        className="space-y-4"
+      >
+        <div className="space-y-1.5">
+          <label className="block text-sm font-bold text-[#240D12]">
+            Book Title *
+          </label>
+          <input
+            className="glass-input w-full min-h-12 rounded-2xl px-4 text-base"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            required
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="block text-sm font-bold text-[#240D12]">
+            {isTranslation ? 'Translator *' : 'Author *'}
+          </label>
+          <input
+            className="glass-input w-full min-h-12 rounded-2xl px-4 text-base"
+            value={author}
+            onChange={(e) => setAuthor(e.target.value)}
+            required
+          />
+        </div>
+
+        <TranslationFields
+          isTranslation={isTranslation}
+          onToggle={setIsTranslation}
+          originalTitle={originalTitle}
+          onOriginalTitleChange={setOriginalTitle}
+          originalAuthor={originalAuthor}
+          onOriginalAuthorChange={setOriginalAuthor}
+        />
+
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <label className="block text-sm font-bold text-[#240D12]">
+              Total Copies *
+            </label>
+            <input
+              type="number"
+              min={Math.max(1, borrowedCount)}
+              className="glass-input w-full min-h-12 rounded-2xl px-4 text-base"
+              value={totalCopies}
+              onChange={(e) => setTotalCopies(e.target.value)}
+              required
+            />
+            {borrowedCount > 0 && (
+              <p className="text-xs font-semibold text-[#6E1E2B]">
+                {borrowedCount} currently borrowed
+              </p>
+            )}
+          </div>
+          <div className="space-y-1.5">
+            <label className="block text-sm font-bold text-[#240D12]">
+              Total Pages
+            </label>
+            <input
+              type="number"
+              min={0}
+              className="glass-input w-full min-h-12 rounded-2xl px-4 text-base"
+              value={totalPages}
+              onChange={(e) => setTotalPages(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <label className="block text-sm font-bold text-[#240D12]">
+              Category
+            </label>
+            <input
+              className="glass-input w-full min-h-12 rounded-2xl px-4 text-base"
+              placeholder="e.g. Fiction"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="block text-sm font-bold text-[#240D12]">
+              ISBN
+            </label>
+            <input
+              className="glass-input w-full min-h-12 rounded-2xl px-4 text-base"
+              placeholder="Optional"
+              value={isbn}
+              onChange={(e) => setIsbn(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <button
+          type="submit"
+          disabled={updateBookMutation.isPending}
+          className="btn-maroon btn-press w-full min-h-14 rounded-2xl text-base font-bold disabled:opacity-60"
+        >
+          {updateBookMutation.isPending ? 'Saving Changes...' : 'Save Changes'}
+        </button>
+      </form>
+
+      {/* Safe 2-Step Delete Confirmation (Senior & Android WebView Friendly) */}
+      <div className="pt-2 border-t border-[#6E1E2B]/12 space-y-2.5">
+        {!confirmingDelete ? (
+          <button
+            type="button"
+            onClick={() => setConfirmingDelete(true)}
+            className="btn-press w-full min-h-12 rounded-2xl border-2 border-red-200 bg-red-50/80 text-red-800 font-bold text-sm flex items-center justify-center gap-2"
+          >
+            <Trash2 className="w-4 h-4" />
+            <span>Delete Book</span>
+          </button>
+        ) : (
+          <div className="rounded-2xl border-2 border-red-300 bg-red-50 p-3.5 space-y-3 animate-card-enter">
+            <p className="text-sm font-bold text-red-900">
+              Permanently delete &ldquo;{book.title}&rdquo;? This cannot be
+              undone.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmingDelete(false)}
+                className="btn-glass btn-press min-h-11 rounded-xl text-sm font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteBookMutation.isPending}
+                onClick={() => deleteBookMutation.mutate()}
+                className="btn-press min-h-11 rounded-xl text-sm font-bold bg-red-700 text-white disabled:opacity-60"
+              >
+                {deleteBookMutation.isPending ? 'Deleting...' : 'Yes, Delete'}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </BottomSheet>
   );
 }
 
@@ -690,7 +1012,10 @@ function LibraryMembersTab({
       onNotify('Member registered successfully!');
     },
     onError: (err) =>
-      onNotify(err instanceof Error ? err.message : 'Registration failed', 'error'),
+      onNotify(
+        err instanceof Error ? err.message : 'Registration failed',
+        'error'
+      ),
   });
 
   return (
@@ -862,7 +1187,9 @@ function LibraryLoansTab({
   onNotify: (message: string, type?: 'success' | 'error') => void;
 }) {
   const queryClient = useQueryClient();
-  const [filter, setFilter] = useState<'borrowed' | 'overdue' | 'returned'>('borrowed');
+  const [filter, setFilter] = useState<'borrowed' | 'overdue' | 'returned'>(
+    'borrowed'
+  );
   const [showSheet, setShowSheet] = useState(Boolean(preselectedBookId));
   const [bookId, setBookId] = useState(preselectedBookId ?? '');
   const [memberId, setMemberId] = useState('');
@@ -878,7 +1205,7 @@ function LibraryLoansTab({
   });
 
   const { data: booksData } = useQuery({
-    queryKey: ['lib-books', libId],
+    queryKey: ['lib-books', libId, ''],
     queryFn: () =>
       apiFetch<{ books: LibraryBook[] }>(`/api/libraries/${libId}/books`),
     enabled: isStaff && showSheet,
@@ -915,7 +1242,10 @@ function LibraryLoansTab({
       onNotify('Book lent successfully!');
     },
     onError: (err) =>
-      onNotify(err instanceof Error ? err.message : 'Checkout failed', 'error'),
+      onNotify(
+        err instanceof Error ? err.message : 'Checkout failed',
+        'error'
+      ),
   });
 
   const returnMutation = useMutation({
@@ -931,7 +1261,10 @@ function LibraryLoansTab({
       onNotify('Book marked as returned!');
     },
     onError: (err) =>
-      onNotify(err instanceof Error ? err.message : 'Return failed', 'error'),
+      onNotify(
+        err instanceof Error ? err.message : 'Return failed',
+        'error'
+      ),
   });
 
   return (
@@ -947,7 +1280,6 @@ function LibraryLoansTab({
         </button>
       )}
 
-      {/* Filter Pills */}
       <div className="grid grid-cols-3 gap-2">
         {(
           [
@@ -969,7 +1301,6 @@ function LibraryLoansTab({
         ))}
       </div>
 
-      {/* Loans List */}
       {!loansData?.loans.length ? (
         <div className="glass-card rounded-3xl p-8 text-center text-sm text-[#5B3840]">
           No loan records in this category.
@@ -990,7 +1321,9 @@ function LibraryLoansTab({
                   </h3>
                   <p className="text-sm text-[#5B3840] font-medium mt-0.5">
                     Borrower:{' '}
-                    <span className="font-bold text-[#240D12]">{l.memberName}</span>
+                    <span className="font-bold text-[#240D12]">
+                      {l.memberName}
+                    </span>
                     {l.memberPhone ? ` (${l.memberPhone})` : ''}
                   </p>
                 </div>
@@ -1034,7 +1367,6 @@ function LibraryLoansTab({
         </div>
       )}
 
-      {/* LEND BOOK BOTTOM SHEET */}
       <BottomSheet
         open={showSheet}
         onClose={() => {

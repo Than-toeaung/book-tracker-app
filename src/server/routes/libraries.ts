@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { drizzle } from 'drizzle-orm/d1';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import {
   books,
   libraries,
@@ -16,9 +16,11 @@ import {
   createLibraryBookSchema,
   createLibrarySchema,
   createMemberSchema,
+  updateLibraryBookSchema,
   updateMemberSchema,
 } from '../../shared/schemas/library';
 import type { AppEnv } from '../types';
+import { rankBooksBySearch } from '../../shared/utils/myanmarSearch';
 
 const libraryRoutes = new Hono<AppEnv>();
 
@@ -383,39 +385,29 @@ libraryRoutes.patch(
 // LIBRARY BOOKS CATALOG
 // ========================
 
-// GET /api/libraries/:libId/books?q=search
+// GET /api/libraries/:libId/books?q=search (Myanmar Unicode + Visual ေ + Multi-token ranked)
 libraryRoutes.get('/:libId/books', async (c) => {
   const authUser = c.get('user');
   const libId = c.req.param('libId');
-  const q = c.req.query('q')?.trim().toLowerCase();
+  const q = c.req.query('q');
   const db = drizzle(c.env.DB);
 
   const membership = await getActiveMembership(db, libId, authUser.sub);
   if (!membership) {
-    return c.json({ error: 'ဒီ Library ကို ဝင်ရောက်ခွင့် မရှိပါ' }, 403);
+    return c.json({ error: 'You do not have access to this library' }, 403);
   }
 
-  let list = await db
+  const list = await db
     .select()
     .from(books)
     .where(eq(books.libraryId, libId))
     .orderBy(desc(books.createdAt))
     .all();
 
-  if (q) {
-    list = list.filter(
-      (b) =>
-        b.title.toLowerCase().includes(q) ||
-        b.author.toLowerCase().includes(q) ||
-        (b.originalTitle && b.originalTitle.toLowerCase().includes(q)) ||
-        (b.originalAuthor && b.originalAuthor.toLowerCase().includes(q)) ||
-        (b.category && b.category.toLowerCase().includes(q)) ||
-        (b.isbn && b.isbn.toLowerCase().includes(q))
-    );
-  }
+  const ranked = rankBooksBySearch(list, q);
 
   return c.json({
-    books: list.map((b) => ({
+    books: ranked.map((b) => ({
       ...b,
       isTranslation: Boolean(b.isTranslation),
     })),
@@ -460,6 +452,111 @@ libraryRoutes.post(
   }
 );
 
+// PATCH /api/libraries/:libId/books/:bookId (Edit book details & inventory safely)
+libraryRoutes.patch(
+  '/:libId/books/:bookId',
+  zValidator('json', updateLibraryBookSchema),
+  async (c) => {
+    const authUser = c.get('user');
+    const libId = c.req.param('libId');
+    const bookId = c.req.param('bookId');
+    const body = c.req.valid('json');
+    const db = drizzle(c.env.DB);
+
+    const membership = await getActiveMembership(db, libId, authUser.sub);
+    if (!membership || !isStaffRole(membership.role)) {
+      return c.json({ error: 'Only owners or librarians can edit books' }, 403);
+    }
+
+    const existing = await db
+      .select()
+      .from(books)
+      .where(and(eq(books.id, bookId), eq(books.libraryId, libId)))
+      .get();
+
+    if (!existing) {
+      return c.json({ error: 'Book not found' }, 404);
+    }
+
+    const nextIsTranslation =
+      body.isTranslation !== undefined
+        ? body.isTranslation
+        : Boolean(existing.isTranslation);
+
+    const nextOriginalTitle = nextIsTranslation
+      ? body.originalTitle !== undefined
+        ? body.originalTitle?.trim() || null
+        : existing.originalTitle
+      : null;
+
+    const nextOriginalAuthor = nextIsTranslation
+      ? body.originalAuthor !== undefined
+        ? body.originalAuthor?.trim() || null
+        : existing.originalAuthor
+      : null;
+
+    const baseUpdate = {
+      title: body.title ?? existing.title,
+      author: body.author ?? existing.author,
+      isTranslation: nextIsTranslation ? 1 : 0,
+      originalTitle: nextOriginalTitle,
+      originalAuthor: nextOriginalAuthor,
+      isbn:
+        body.isbn !== undefined ? body.isbn?.trim() || null : existing.isbn,
+      category:
+        body.category !== undefined
+          ? body.category?.trim() || null
+          : existing.category,
+      totalPages: body.totalPages ?? existing.totalPages,
+    };
+
+    if (body.totalCopies !== undefined) {
+      // Atomic check: totalCopies cannot drop below currently borrowed copies (total - available)
+      const updatedRows = await db
+        .update(books)
+        .set({
+          ...baseUpdate,
+          totalCopies: body.totalCopies,
+          availableCopies: sql`${body.totalCopies} - (${books.totalCopies} - ${books.availableCopies})`,
+        })
+        .where(
+          and(
+            eq(books.id, bookId),
+            eq(books.libraryId, libId),
+            sql`(${books.totalCopies} - ${books.availableCopies}) <= ${body.totalCopies}`
+          )
+        )
+        .returning();
+
+      if (updatedRows.length === 0) {
+        const borrowed = Math.max(0, existing.totalCopies - existing.availableCopies);
+        return c.json(
+          {
+            error: `Cannot set total copies below ${borrowed} currently borrowed copy(ies)`,
+          },
+          400
+        );
+      }
+
+      const b = updatedRows[0];
+      return c.json({
+        book: { ...b, isTranslation: Boolean(b.isTranslation) },
+      });
+    }
+
+    const updatedRows = await db
+      .update(books)
+      .set(baseUpdate)
+      .where(and(eq(books.id, bookId), eq(books.libraryId, libId)))
+      .returning();
+
+    const b = updatedRows[0];
+    return c.json({
+      book: { ...b, isTranslation: Boolean(b.isTranslation) },
+    });
+  }
+);
+
 // DELETE /api/libraries/:libId/books/:bookId
 libraryRoutes.delete('/:libId/books/:bookId', async (c) => {
   const authUser = c.get('user');
@@ -469,10 +566,19 @@ libraryRoutes.delete('/:libId/books/:bookId', async (c) => {
 
   const membership = await getActiveMembership(db, libId, authUser.sub);
   if (!membership || !isStaffRole(membership.role)) {
-    return c.json({ error: 'စာအုပ်ဖျက်ခွင့် မရှိပါ' }, 403);
+    return c.json({ error: 'Only owners or librarians can delete books' }, 403);
   }
 
-  // Prevent deletion if loan history exists (respects ON DELETE RESTRICT safely)
+  const existingBook = await db
+    .select({ id: books.id })
+    .from(books)
+    .where(and(eq(books.id, bookId), eq(books.libraryId, libId)))
+    .get();
+
+  if (!existingBook) {
+    return c.json({ error: 'Book not found' }, 404);
+  }
+
   const existingLoan = await db
     .select({ id: loans.id })
     .from(loans)
@@ -481,7 +587,7 @@ libraryRoutes.delete('/:libId/books/:bookId', async (c) => {
 
   if (existingLoan) {
     return c.json(
-      { error: 'ငှားရမ်းမှုမှတ်တမ်း ရှိထားသော စာအုပ်ကို ဖျက်၍မရပါ' },
+      { error: 'Cannot delete a book that has lending history' },
       400
     );
   }
